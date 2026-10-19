@@ -1,1 +1,5 @@
 CLAUDE.md
+ROADMAP.md
+
+# Build output (objects, generated vmlinux.h and *.skel.h, binary)
+build/
