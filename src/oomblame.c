@@ -2,3 +2,213 @@
 
 // User-space daemon: loads the BPF program, consumes ring buffer events and
 // handles clean shutdown on SIGTERM/SIGINT.
+
+#include "../build/oomblame.skel.h"
+#include "./oomblame.h"
+#include "./cgroup.h"
+#include "./report.h"
+
+#include <bpf/libbpf.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <linux/types.h>
+
+// It's possible that this needs to handle more than 1 OOM event at a time
+// so it's need to be larger than the ring buffer size. ~1MB should be enough.
+#define OOM_REPORT_BUFFER_BYTES (int)(1*1024*1024)
+#define OOM_REPORT_MAX_TASKS (OOM_REPORT_BUFFER_BYTES / sizeof(struct oom_blame_task_info))
+/* How often the container cache is fully rebuilt. */
+#define CACHE_REFRESH_SEC 300
+
+
+struct oom_blame_task_info oom_tasks[OOM_REPORT_MAX_TASKS];
+struct records_count {
+    uint16_t processed;
+    uint16_t dropped;
+};
+
+struct event_ctx {
+    struct records_count records;
+    uint16_t report_index;
+    struct container_cache *cache;
+};
+static struct event_ctx event_ctx;
+
+/* Scratch space for rescans, so a failed scan never leaves the real cache half-filled. */
+static struct container_cache scan_cache;
+
+/* Replaces cache with a fresh scan; on failure the old contents are kept. */
+static void cache_refresh(struct container_cache *cache){
+    if (container_cache_update(&scan_cache, SYSTEM_SLICE_DIRECTORY) < 0){
+        fprintf(stderr, "Error when updating the container cache, keeping the previous one\n");
+        return;
+    }
+    *cache = scan_cache;
+}
+
+/*
+ * Adds containers started since the last refresh, keeping existing entries:
+ * a container killed by this OOM may already be gone from disk.
+ */
+static void cache_add_new(struct container_cache *cache){
+    if (container_cache_update(&scan_cache, SYSTEM_SLICE_DIRECTORY) < 0){
+        return;
+    }
+    for (size_t i = 0; i < scan_cache.count && cache->count < MAX_CONTAINER_CACHE; i++){
+        if (!match_cgroup_to_container(cache, scan_cache.entries[i].cgroup_id)){
+            cache->entries[cache->count++] = scan_cache.entries[i];
+        }
+    }
+}
+
+static int store_task(struct event_ctx *e_ctx, void *data, size_t size){
+    if (size != sizeof(struct oom_blame_task_info)){
+        fprintf(stderr, "Corrupted format, expected %zu bytes and got %zu\n",
+                sizeof(struct oom_blame_task_info), size);
+        return 0;
+    }
+
+    struct oom_blame_task_info *oom_data = (struct oom_blame_task_info *)data;
+
+    if (!(e_ctx->report_index < OOM_REPORT_MAX_TASKS)){
+        e_ctx->records.dropped += 1;
+        return 0;
+    } else {
+        oom_tasks[e_ctx->report_index] = *oom_data;
+        e_ctx->records.processed += 1;
+        e_ctx->report_index += 1;
+    }
+
+    return 0;
+}
+
+static int print_information(struct event_ctx *e_ctx,
+                             const struct oomblame_event_hdr *event_hdr, size_t size){
+    if (size != sizeof(*event_hdr)){
+        fprintf(stderr, "Corrupted header, expected %zu bytes and got %zu\n",
+                sizeof(*event_hdr), size);
+        return 0;
+    }
+
+    size_t n = e_ctx->report_index;
+    size_t start = 0;
+    size_t end;
+
+    /* Tasks arrive in order: older OOMs first, then this one, then newer ones. */
+    while (start < n && oom_tasks[start].hdr.oom_id < event_hdr->oom_id){
+        start++;
+    }
+    end = start;
+    while (end < n && oom_tasks[end].hdr.oom_id == event_hdr->oom_id){
+        end++;
+    }
+
+    /* A container started since the last refresh isn't cached yet. */
+    for (size_t i = start; i < end; i++){
+        if (!match_cgroup_to_container(e_ctx->cache, oom_tasks[i].cgroup_id)){
+            cache_add_new(e_ctx->cache);
+            break;
+        }
+    }
+
+    int error = report_tree(oom_tasks + start, end - start, e_ctx->cache, stderr);
+    if (error != 0){
+        fprintf(stderr, "Unable to print report data (tree format) to stderr\n");
+    }
+
+    /* Drop the reported tasks and any stale ones before them; keep newer ones. */
+    e_ctx->records.dropped += start;
+    memmove(oom_tasks, oom_tasks + end, (n - end) * sizeof(oom_tasks[0]));
+    e_ctx->report_index = n - end;
+
+    return 0;
+}
+
+/* Every record starts with oomblame_event_hdr; its type says what follows. */
+static int handle_event(void *ctx, void *data, size_t size){
+    struct event_ctx *e_ctx = (struct event_ctx *)ctx;
+    const struct oomblame_event_hdr *hdr = data;
+
+    if (size < sizeof(*hdr)){
+        fprintf(stderr, "Corrupted event, expected at least %zu bytes and got %zu\n",
+                sizeof(*hdr), size);
+        return 0;
+    }
+
+    switch (hdr->type){
+    case OOMBLAME_EV_TASK:
+        return store_task(e_ctx, data, size);
+    case OOMBLAME_EV_END:
+        return print_information(e_ctx, hdr, size);
+    default:
+        fprintf(stderr, "Unknown event type %u\n", hdr->type);
+        return 0;
+    }
+}
+
+
+
+int main (){
+
+    struct oomblame_bpf *skel;
+    struct ring_buffer *rb = NULL;
+    int err = 0;
+    static struct container_cache cntr_cache;
+
+    event_ctx.cache = &cntr_cache;
+
+    skel = oomblame_bpf__open_and_load();
+    if (!skel) {
+        fprintf(stderr, "failed to open/load BPF skeleton: %s\n", strerror(errno));
+        return 1;
+    }
+
+    err = oomblame_bpf__attach(skel);
+    if (err) {
+        fprintf(stderr, "failed to attach BPF programs: %s\n", strerror(-err));
+        goto cleanup;
+    }
+
+    rb = ring_buffer__new(
+            bpf_map__fd(skel->maps.events),
+            handle_event,
+            &event_ctx,
+            NULL
+    );
+    if (!rb) {
+        err = -errno;
+        fprintf(stderr, "failed to create events ring buffer: %s\n", strerror(errno));
+        goto cleanup;
+    }
+
+
+    time_t next_refresh = 0;
+
+    while (true){
+        struct timespec now;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= next_refresh){
+            cache_refresh(&cntr_cache);
+            next_refresh = now.tv_sec + CACHE_REFRESH_SEC;
+        }
+
+        err = ring_buffer__poll(rb, 100);
+        if (err == -EINTR)
+            continue;
+        if (err < 0){
+            fprintf(stderr, "Error polling ring buffer: %d\n", err);
+            break;
+        }
+    }
+
+cleanup:
+    ring_buffer__free(rb);
+    oomblame_bpf__destroy(skel);
+    return err < 0 ? 1 : 0;
+}

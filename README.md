@@ -26,6 +26,29 @@ The result answers the question the kernel log can't: *who's to blame for this O
 - **Transport:** BPF ring buffer to stream events to user space.
 - **User side:** C daemon that consumes events, maps cgroups to containers, and writes structured logs.
 
+## Requirements
+
+- Linux with cgroup v2 (unified hierarchy) and BTF (`CONFIG_DEBUG_INFO_BTF=y`)
+- Root, or `CAP_BPF` + `CAP_PERFMON`
+- Docker using the `systemd` cgroup driver (the default on cgroup v2).
+  Check with `docker info --format '{{.CgroupDriver}}'`. The legacy
+  `cgroupfs` driver is not supported.
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [GPL-2.0](LICENSE-GPL-2.0), at your option.
+
+
+### Extra considerations to add
+
+1. The function is loaded in the kernel and is triggered  when an OOM events happens.
+2. This gets all the info needed from each task (cgroup2 mainly and pass it over using the ring buffer).
+3. The userspace program reads this information and is in charge of mapping the tasks to the contianers and buidling a report.
+
+NOTES:
+- If a container is killed there could be a race condition is **lazy lookup** is done after an OOM event so we might not able to get the correct container ID
+as it could change.
+Instread, the approach is having a cache of the containers IDs and do a lazy rescan when an OOM event happens. The cache is updated every 5 mins.
+
+
+
