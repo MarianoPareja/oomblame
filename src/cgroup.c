@@ -1,61 +1,103 @@
-#include <stdint.h>
-#include <sys/stat.h>
-#include <stdio.h>
+// SPDX-License-Identifier: MIT OR GPL-2.0
+
+#include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
-#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "cgroup.h"
 
-// Docker containers have 64 hexadecimal values. So 32 bytes of data in total.
-#define CONTAINER_ID_LEN 64
-#define MAX_CONTAINER_CACHE 512
-#define SYSTEM_SLICE_DIRECTORY "/sys/fs/cgroup/system.slice"
+#define DOCKER_PREFIX "docker-"
+#define SCOPE_SUFFIX ".scope"
+#define PREFIX_LEN (sizeof(DOCKER_PREFIX) - 1)
+#define SUFFIX_LEN (sizeof(SCOPE_SUFFIX) - 1)
 
+/* Returns a pointer to the ID if name is exactly docker-<64 hex>.scope, else NULL. */
+static const char *docker_scope_id(const char *name)
+{
+    const char *id = name + PREFIX_LEN;
 
-struct container {
-    char id[CONTAINER_ID_LEN+1]; /*64 hex chars + '/0'*/
-    uint64_t cgroup_id;
-};
-
-struct container_cache{
-    struct container entries[MAX_CONTAINER_CACHE];
-    size_t count;
-};
-
-struct container_cache cache;
-
-int updateCotainerCache(struct container_cache *cache){
-    int container_count = 0;
-    struct stat st;
-
-    DIR *dp;
-    struct dirent *ep;
-    dp = opendir(SYSTEM_SLICE_DIRECTORY);
-
-    if (dp != NULL){
-        while ((ep = readdir(dp)) != NULL && container_count < MAX_CONTAINER_CACHE)
-            if (!strncmp(ep->d_name, "docker-", 7)){
-
-                if (fstatat(dirfd(dp), ep->d_name, &st, 0) != 0) {
-                    /* This means that the container disappeared mid scanning */
-                    perror(ep->d_name);
-                    continue;
-                }
-                cache->entries[container_count].cgroup_id = st.st_ino;
-
-                memcpy(cache->entries[container_count].id, ep->d_name+7, CONTAINER_ID_LEN);
-                cache->entries[container_count].id[CONTAINER_ID_LEN] = '\0';
-                container_count += 1;
-                cache->count=container_count;
-
-            }
-        (void)closedir(dp);
-        return container_count;
+    if (strlen(name) != PREFIX_LEN + CONTAINER_ID_LEN + SUFFIX_LEN ||
+        strncmp(name, DOCKER_PREFIX, PREFIX_LEN) != 0 ||
+        strcmp(id + CONTAINER_ID_LEN, SCOPE_SUFFIX) != 0) {
+        return NULL;
     }
-    else
-    {
-        perror("Couldn't open" SYSTEM_SLICE_DIRECTORY);
+    for (size_t i = 0; i < CONTAINER_ID_LEN; i++) {
+        if (!isxdigit((unsigned char)id[i])) {
+            return NULL;
+        }
+    }
+    return id;
+}
+
+int container_cache_update(struct container_cache *cache, const char *dir)
+{
+    DIR *dp = opendir(dir);
+    struct dirent *ep;
+    struct stat st;
+    int ret = 0;
+
+    if (!dp) {
+        perror(dir);
         return -1;
     }
+
+    cache->count = 0;
+    for (;;) {
+        const char *id;
+
+        /* readdir() returns NULL both at the end and on error; only errno tells them apart. */
+        errno = 0;
+        ep = readdir(dp);
+        if (!ep) {
+            if (errno != 0) {
+                perror("readdir");
+                ret = -1;
+            }
+            break;
+        }
+
+        id = docker_scope_id(ep->d_name);
+        if (!id) {
+            continue;
+        }
+        if (fstatat(dirfd(dp), ep->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            /* ENOENT is normal: the container stopped mid-scan. */
+            if (errno != ENOENT) {
+                perror(ep->d_name);
+            }
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            continue;
+        }
+        if (cache->count == MAX_CONTAINER_CACHE) {
+            fprintf(stderr, "container cache full (%d entries), ignoring the rest\n",
+                    MAX_CONTAINER_CACHE);
+            break;
+        }
+
+        struct container *c = &cache->entries[cache->count++];
+
+        memcpy(c->id, id, CONTAINER_ID_LEN);
+        c->id[CONTAINER_ID_LEN] = '\0';
+        c->cgroup_id = st.st_ino;
+    }
+
+    (void)closedir(dp);
+    return ret < 0 ? ret : (int)cache->count;
+}
+
+/* Linear scan: at MAX_CONTAINER_CACHE entries this is cheaper than keeping a sorted index. */
+const char *match_cgroup_to_container(const struct container_cache *cache, uint64_t cgroup_id)
+{
+    for (size_t i = 0; i < cache->count; i++) {
+        if (cache->entries[i].cgroup_id == cgroup_id) {
+            return cache->entries[i].id;
+        }
+    }
+    return NULL;
 }
