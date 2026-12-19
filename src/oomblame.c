@@ -10,6 +10,7 @@
 
 #include <bpf/libbpf.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -35,6 +36,7 @@ struct records_count {
 struct event_ctx {
     struct records_count records;
     uint16_t report_index;
+    uint64_t no_kill;
     struct container_cache *cache;
 };
 static struct event_ctx event_ctx;
@@ -87,13 +89,43 @@ static int store_task(struct event_ctx *e_ctx, void *data, size_t size){
     return 0;
 }
 
+static void print_cgroup(const struct container_cache *cache, uint64_t cgroup_id){
+    const char *id = match_cgroup_to_container(cache, cgroup_id);
+
+    if (id){
+        fprintf(stderr, "docker:%.12s", id);
+    } else {
+        fprintf(stderr, "cgroup:%" PRIu64, cgroup_id);
+    }
+}
+
+static void print_kill(struct event_ctx *e_ctx, const struct oomblame_end *end){
+    fprintf(stderr, "OOM %" PRIu64 ": killed %.*s (pid %" PRIu32 ") in ",
+            (uint64_t)end->hdr.oom_id, (int)sizeof(end->victim_comm), end->victim_comm,
+            end->victim_tgid);
+    print_cgroup(e_ctx->cache, end->victim_cgroup_id);
+    if (end->limit_cgroup_id){
+        fprintf(stderr, ", memory limit of ");
+        print_cgroup(e_ctx->cache, end->limit_cgroup_id);
+    } else {
+        fprintf(stderr, ", host out of memory");
+    }
+    if (e_ctx->no_kill){
+        fprintf(stderr, " (%" PRIu64 " earlier OOMs killed nothing)", e_ctx->no_kill);
+        e_ctx->no_kill = 0;
+    }
+    fputc('\n', stderr);
+}
+
 static int print_information(struct event_ctx *e_ctx,
-                             const struct oomblame_event_hdr *event_hdr, size_t size){
-    if (size != sizeof(*event_hdr)){
-        fprintf(stderr, "Corrupted header, expected %zu bytes and got %zu\n",
-                sizeof(*event_hdr), size);
+                             const struct oomblame_end *end_ev, size_t size){
+    if (size != sizeof(*end_ev)){
+        fprintf(stderr, "Corrupted end event, expected %zu bytes and got %zu\n",
+                sizeof(*end_ev), size);
         return 0;
     }
+
+    const struct oomblame_event_hdr *event_hdr = &end_ev->hdr;
 
     size_t n = e_ctx->report_index;
     size_t start = 0;
@@ -108,17 +140,23 @@ static int print_information(struct event_ctx *e_ctx,
         end++;
     }
 
-    /* A container started since the last refresh isn't cached yet. */
-    for (size_t i = start; i < end; i++){
-        if (!match_cgroup_to_container(e_ctx->cache, oom_tasks[i].cgroup_id)){
-            cache_add_new(e_ctx->cache);
-            break;
-        }
-    }
+    if (end_ev->outcome == OOMBLAME_KILLED){
+        /* A container started since the last refresh isn't cached yet. */
+        bool unknown = !match_cgroup_to_container(e_ctx->cache, end_ev->victim_cgroup_id);
 
-    int error = report_tree(oom_tasks + start, end - start, e_ctx->cache, stderr);
-    if (error != 0){
-        fprintf(stderr, "Unable to print report data (tree format) to stderr\n");
+        for (size_t i = start; i < end && !unknown; i++){
+            unknown = !match_cgroup_to_container(e_ctx->cache, oom_tasks[i].cgroup_id);
+        }
+        if (unknown){
+            cache_add_new(e_ctx->cache);
+        }
+
+        print_kill(e_ctx, end_ev);
+        if (report_tree(oom_tasks + start, end - start, e_ctx->cache, stderr) != 0){
+            fprintf(stderr, "Unable to print report data (tree format) to stderr\n");
+        }
+    } else {
+        e_ctx->no_kill++;
     }
 
     /* Drop the reported tasks and any stale ones before them; keep newer ones. */
@@ -144,7 +182,7 @@ static int handle_event(void *ctx, void *data, size_t size){
     case OOMBLAME_EV_TASK:
         return store_task(e_ctx, data, size);
     case OOMBLAME_EV_END:
-        return print_information(e_ctx, hdr, size);
+        return print_information(e_ctx, data, size);
     default:
         fprintf(stderr, "Unknown event type %u\n", hdr->type);
         return 0;

@@ -50,4 +50,21 @@ struct oom_blame_task_info {
 };
 
 _Static_assert(sizeof(struct oom_blame_task_info) == 120, "event layout changed");
+
+enum oomblame_outcome {
+    OOMBLAME_NO_KILL = 0,
+    OOMBLAME_KILLED,
+    OOMBLAME_SCAN_ABORTED,    /* an earlier victim is still exiting */
+};
+
+struct oomblame_end {
+    struct oomblame_event_hdr hdr;
+    __u64 limit_cgroup_id;    /* 0 for a global OOM */
+    __u64 victim_cgroup_id;
+    __u32 victim_tgid;
+    __u32 outcome;
+    char victim_comm[TASK_COMM_LEN];
+};
+
+_Static_assert(sizeof(struct oomblame_end) == 56, "end event layout changed");
 #endif /* OOMBLAME_H */
