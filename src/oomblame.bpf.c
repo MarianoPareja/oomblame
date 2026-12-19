@@ -10,7 +10,7 @@ char LICENSE[] SEC("license") = "Dual MIT/GPL";
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 1*1024*1024); // 1 MiB; power of 2
+    __uint(max_entries, 4*1024*1024); // 4 MiB; power of 2
 } events SEC(".maps");
 
 /* Every ring buffer record carries an 8-byte header and is rounded up to 8 bytes. */

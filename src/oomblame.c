@@ -20,8 +20,8 @@
 #include <linux/types.h>
 
 // It's possible that this needs to handle more than 1 OOM event at a time
-// so it's need to be larger than the ring buffer size. ~1MB should be enough.
-#define OOM_REPORT_BUFFER_BYTES (int)(1*1024*1024)
+// so it's need to be larger than the ring buffer size. ~4MB should be enough.
+#define OOM_REPORT_BUFFER_BYTES (int)(4*1024*1024)
 #define OOM_REPORT_MAX_TASKS (OOM_REPORT_BUFFER_BYTES / sizeof(struct oom_blame_task_info))
 /* How often the container cache is fully rebuilt. */
 #define CACHE_REFRESH_SEC 300
