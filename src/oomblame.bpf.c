@@ -98,7 +98,7 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, lo
     /* Keep room for END: a truncated report beats a lost one. */
     __u64 used = bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA);
     __u64 cap  = bpf_ringbuf_query(&events, BPF_RB_RING_SIZE);
-    if (cap - used < RB_RECORD_SIZE(sizeof(*e)) + RB_RECORD_SIZE(sizeof(struct oomblame_end))) {
+    if (cap - used <= RB_RECORD_SIZE(sizeof(*e)) + RB_RECORD_SIZE(sizeof(struct oomblame_end))) {
         dropped++;
         return 0;
     }
