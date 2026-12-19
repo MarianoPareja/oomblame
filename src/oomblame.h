@@ -65,7 +65,9 @@ struct oomblame_end {
     __u32 victim_tgid;
     __u32 outcome;
     char victim_comm[TASK_COMM_LEN];
+    __u32 dropped;
+    __u32 pad;
 };
 
-_Static_assert(sizeof(struct oomblame_end) == 56, "end event layout changed");
+_Static_assert(sizeof(struct oomblame_end) == 64, "end event layout changed");
 #endif /* OOMBLAME_H */

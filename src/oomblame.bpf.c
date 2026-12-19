@@ -63,6 +63,7 @@ static __always_inline struct mm_struct *find_task_mm(struct task_struct *p)
 static __u64 oom_seq;
 /* pid_tgid of the thread inside out_of_memory(), 0 when none is. */
 static __u64 oom_owner;
+static __u32 dropped;
 static __u32 victim_tgid;
 static __u64 victim_cgroup_id;
 static char victim_comm[TASK_COMM_LEN];
@@ -73,6 +74,7 @@ int BPF_PROG(on_oom_enter, struct oom_control *oc){
     __sync_fetch_and_add(&oom_seq, 1);
     oom_owner = bpf_get_current_pid_tgid();
     victim_tgid = 0;
+    dropped = 0;
     return 0;
 }
 
@@ -97,11 +99,13 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, lo
     __u64 used = bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA);
     __u64 cap  = bpf_ringbuf_query(&events, BPF_RB_RING_SIZE);
     if (cap - used < RB_RECORD_SIZE(sizeof(*e)) + RB_RECORD_SIZE(sizeof(struct oomblame_end))) {
+        dropped++;
         return 0;
     }
 
     e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
     if (!e) {
+        dropped++;
         return 0;
     }
 
@@ -164,6 +168,7 @@ int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
     __builtin_memset(end, 0, sizeof(*end));
     end->hdr.oom_id = oom_seq;
     end->hdr.type = OOMBLAME_EV_END;
+    end->dropped = dropped;
     end->limit_cgroup_id = BPF_CORE_READ(oc, memcg, css.cgroup, kn, id);
 
     if (victim_tgid) {

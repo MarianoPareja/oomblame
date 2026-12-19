@@ -30,7 +30,7 @@
 struct oom_blame_task_info oom_tasks[OOM_REPORT_MAX_TASKS];
 struct records_count {
     uint16_t processed;
-    uint16_t dropped;
+    uint32_t dropped;
 };
 
 struct event_ctx {
@@ -126,6 +126,9 @@ static int print_information(struct event_ctx *e_ctx,
     }
 
     const struct oomblame_event_hdr *event_hdr = &end_ev->hdr;
+    uint64_t dropped = (uint64_t)end_ev->dropped + e_ctx->records.dropped;
+
+    e_ctx->records.dropped = 0;
 
     size_t n = e_ctx->report_index;
     size_t start = 0;
@@ -152,6 +155,10 @@ static int print_information(struct event_ctx *e_ctx,
         }
 
         print_kill(e_ctx, end_ev);
+        if (dropped){
+            fprintf(stderr, "OOM %" PRIu64 ": INCOMPLETE, %" PRIu64 " processes missing from this report\n",
+                    (uint64_t)event_hdr->oom_id, dropped);
+        }
         if (report_tree(oom_tasks + start, end - start, e_ctx->cache, stderr) != 0){
             fprintf(stderr, "Unable to print report data (tree format) to stderr\n");
         }
@@ -160,7 +167,6 @@ static int print_information(struct event_ctx *e_ctx,
     }
 
     /* Drop the reported tasks and any stale ones before them; keep newer ones. */
-    e_ctx->records.dropped += start;
     memmove(oom_tasks, oom_tasks + end, (n - end) * sizeof(oom_tasks[0]));
     e_ctx->report_index = n - end;
 
