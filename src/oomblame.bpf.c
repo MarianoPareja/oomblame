@@ -29,6 +29,36 @@ static __always_inline __u64 read_rss(struct mm_struct *mm, int member)
     return v < 0 ? 0 : (__u64)v;
 }
 
+#define MAX_THREADS_SCANNED 64
+
+/* Like the kernel's find_lock_task_mm() */
+static __always_inline struct mm_struct *find_task_mm(struct task_struct *p)
+{
+    struct mm_struct *mm = BPF_CORE_READ(p, mm);
+    struct list_head *head, *pos;
+    struct signal_struct *signal;
+
+    if (mm) {
+        return mm;
+    }
+
+    signal = BPF_CORE_READ(p, signal);
+    head = &signal->thread_head;
+    pos = BPF_CORE_READ(head, next);
+
+    for (int i = 0; i < MAX_THREADS_SCANNED && pos && pos != head; i++) {
+        struct task_struct *t =
+            (void *)pos - bpf_core_field_offset(struct task_struct, thread_node);
+
+        mm = BPF_CORE_READ(t, mm);
+        if (mm) {
+            return mm;
+        }
+        pos = BPF_CORE_READ(pos, next);
+    }
+    return NULL;
+}
+
 /* ID of the current OOM; 0 means none has happened yet. */
 static __u64 oom_seq;
 /* pid_tgid of the thread inside out_of_memory(), 0 when none is. */
@@ -58,7 +88,7 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, lo
     }
 
     /* kernel threads and fully exited tasks have no mm: nothing to report */
-    mm = BPF_CORE_READ(p, mm);
+    mm = find_task_mm(p);
     if (!mm) {
         return 0;
     }
