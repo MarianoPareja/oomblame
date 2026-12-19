@@ -46,8 +46,8 @@ int BPF_PROG(on_oom_enter, struct oom_control *oc){
     return 0;
 }
 
-SEC("fentry/oom_badness")
-int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages)
+SEC("fexit/oom_badness")
+int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, long badness)
 {
     struct oom_blame_task_info *e;
     struct mm_struct *mm;
@@ -81,6 +81,7 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages)
     e->hdr.oom_id     = oom_seq;
     e->hdr.type       = OOMBLAME_EV_TASK;
     e->boot_ns        = bpf_ktime_get_boot_ns();
+    e->badness        = badness;
 
     e->pid            = BPF_CORE_READ(p, pid);
     e->tgid           = BPF_CORE_READ(p, tgid);

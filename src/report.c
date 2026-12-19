@@ -3,6 +3,7 @@
 // OOM report formatting: a human-readable tree and one-line JSON (NDJSON).
 
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,9 +17,9 @@
 #define SHORT_ID_LEN 12
 
 /* Literal format strings so -Wformat still checks every argument. */
-#define TREE_HDR_FMT "   %-8s %-16s %10s %5s %10s %10s %10s %10s %8s %5s %s\n"
+#define TREE_HDR_FMT "   %-8s %-16s %10s %5s %10s %10s %10s %10s %8s %5s %10s %s\n"
 #define TREE_ROW_FMT "%s %-8" PRIu32 " %-16.*s %10" PRIu64 " %5.1f %10" PRIu64 \
-	" %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %8" PRIu64 " %5d %" PRIu32 "\n"
+	" %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %8" PRIu64 " %5d %10s %" PRIu32 "\n"
 
 struct cgroup_group {
 	uint64_t cgroup_id;
@@ -55,6 +56,11 @@ static void task_mem_kib(const struct oom_blame_task_info *t, uint64_t page_kib,
 	m->shmem = (uint64_t)t->shmem_pages * page_kib;
 	m->swap = (uint64_t)t->swap_ents * page_kib;
 	m->pgtables = (uint64_t)t->pgtables_bytes / 1024;
+}
+
+static bool task_eligible(const struct oom_blame_task_info *t)
+{
+	return t->badness != INT64_MIN;
 }
 
 static double pct(uint64_t part, uint64_t total)
@@ -176,7 +182,7 @@ int report_tree(struct oom_blame_task_info *tasks, size_t n,
 	fprintf(out, "OOM %" PRIu64 ": %zu tasks in %zu cgroups, %" PRIu64 " KiB RSS\n",
 		(uint64_t)tasks[0].hdr.oom_id, n, r.ngroups, r.total_kib);
 	fprintf(out, TREE_HDR_FMT, "PID", "COMM", "RSS_KiB", "%", "ANON_KiB", "FILE_KiB",
-		"SHMEM_KiB", "SWAP_KiB", "PGTBL_KiB", "ADJ", "UID");
+		"SHMEM_KiB", "SWAP_KiB", "PGTBL_KiB", "ADJ", "BADNESS", "UID");
 
 	for (size_t g = 0; g < r.ngroups; g++) {
 		const struct cgroup_group *grp = &r.groups[g];
@@ -192,12 +198,16 @@ int report_tree(struct oom_blame_task_info *tasks, size_t n,
 		for (size_t i = 0; i < grp->count; i++) {
 			const struct oom_blame_task_info *t = &tasks[grp->start + i];
 			struct task_mem_kib m;
+			char badness[24] = "ineligible";
 
+			if (task_eligible(t)) {
+				snprintf(badness, sizeof(badness), "%" PRId64, (int64_t)t->badness);
+			}
 			task_mem_kib(t, r.page_kib, &m);
 			fprintf(out, TREE_ROW_FMT, i + 1 == grp->count ? "└─" : "├─",
 				t->tgid, (int)sizeof(t->comm), t->comm,
 				m.rss, pct(m.rss, r.total_kib), m.anon, m.file, m.shmem,
-				m.swap, m.pgtables, t->oom_score_adj, t->uid);
+				m.swap, m.pgtables, t->oom_score_adj, badness, t->uid);
 		}
 	}
 
@@ -244,9 +254,15 @@ int report_json(struct oom_blame_task_info *tasks, size_t n,
 			json_put_str(out, t->comm, sizeof(t->comm));
 			fprintf(out, ",\"rss_kib\":%" PRIu64 ",\"pct\":%.1f,\"anon_kib\":%" PRIu64
 				",\"file_kib\":%" PRIu64 ",\"shmem_kib\":%" PRIu64 ",\"swap_kib\":%" PRIu64
-				",\"pgtables_kib\":%" PRIu64 ",\"oom_score_adj\":%d,\"boot_ns\":%" PRIu64 "}",
+				",\"pgtables_kib\":%" PRIu64 ",\"oom_score_adj\":%d,\"boot_ns\":%" PRIu64,
 				m.rss, pct(m.rss, r.total_kib), m.anon, m.file, m.shmem, m.swap,
 				m.pgtables, t->oom_score_adj, (uint64_t)t->boot_ns);
+			if (task_eligible(t)) {
+				fprintf(out, ",\"eligible\":true,\"badness\":%" PRId64 "}",
+					(int64_t)t->badness);
+			} else {
+				fputs(",\"eligible\":false,\"badness\":null}", out);
+			}
 		}
 		fputs("]}", out);
 	}

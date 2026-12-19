@@ -40,6 +40,7 @@ struct oom_blame_task_info {
     __u64 swap_ents;          /* mm->rss_stat[MM_SWAPENTS] (pages) */
     __u64 pgtables_bytes;     /* mm->pgtables_bytes.counter (BYTES, not pages) */
     __u64 boot_ns;            /* bpf_ktime_get_boot_ns(): ns since boot, incl. suspend */
+    __s64 badness;            /* INT64_MIN if ineligible */
     __u32 pid;                /* task->pid (thread ID) */
     __u32 tgid;               /* task->tgid (what userland calls the PID) */
     __u32 ppid;               /* task->real_parent->tgid (0 if unreadable) */
@@ -49,7 +50,7 @@ struct oom_blame_task_info {
     __u8 pad[6];              /* explicit tail padding to 8-byte alignment */
 };
 
-_Static_assert(sizeof(struct oom_blame_task_info) == 120, "event layout changed");
+_Static_assert(sizeof(struct oom_blame_task_info) == 128, "event layout changed");
 
 enum oomblame_outcome {
     OOMBLAME_NO_KILL = 0,
