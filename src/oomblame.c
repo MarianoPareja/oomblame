@@ -158,6 +158,9 @@ static int print_information(struct event_ctx *e_ctx,
         if (dropped){
             fprintf(stderr, "OOM %" PRIu64 ": INCOMPLETE, %" PRIu64 " processes missing from this report\n",
                     (uint64_t)event_hdr->oom_id, dropped);
+        } else if (start == end){
+            fprintf(stderr, "OOM %" PRIu64 ": no process list: the kernel didn't scan or log its processes\n",
+                    (uint64_t)event_hdr->oom_id);
         }
         if (report_tree(oom_tasks + start, end - start, e_ctx->cache, stderr) != 0){
             fprintf(stderr, "Unable to print report data (tree format) to stderr\n");
