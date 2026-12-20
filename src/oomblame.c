@@ -130,6 +130,11 @@ static int print_information(struct event_ctx *e_ctx,
 
     e_ctx->records.dropped = 0;
 
+    if (end_ev->lost_reports){
+        fprintf(stderr, "WARNING: %" PRIu32 " earlier OOM reports were lost (buffer full)\n",
+                end_ev->lost_reports);
+    }
+
     size_t n = e_ctx->report_index;
     size_t start = 0;
     size_t end;

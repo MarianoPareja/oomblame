@@ -75,6 +75,7 @@ static __u64 oom_seq;
 /* pid_tgid of the thread inside out_of_memory(), 0 when none is. */
 static __u64 oom_owner;
 static __u32 dropped;
+static __u32 lost_reports;
 static bool scanned;
 static __u32 victim_tgid;
 static __u64 victim_cgroup_id;
@@ -191,6 +192,9 @@ int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
 
     end = bpf_ringbuf_reserve(&events, sizeof(*end), 0);
     if (!end) {
+        if (victim_tgid) {
+            lost_reports++;
+        }
         return 0;
     }
 
@@ -198,6 +202,8 @@ int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
     end->hdr.oom_id = oom_seq;
     end->hdr.type = OOMBLAME_EV_END;
     end->dropped = dropped;
+    end->lost_reports = lost_reports;
+    lost_reports = 0;
     end->limit_cgroup_id = BPF_CORE_READ(oc, memcg, css.cgroup, kn, id);
 
     if (victim_tgid) {
