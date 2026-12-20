@@ -200,6 +200,47 @@ static int handle_event(void *ctx, void *data, size_t size){
 
 
 
+/* Returns -1 if the setting can't be read. */
+static int read_vm_setting(const char *name){
+    char path[64];
+    int value = -1;
+    FILE *f;
+
+    snprintf(path, sizeof(path), "/proc/sys/vm/%s", name);
+    f = fopen(path, "r");
+    if (!f){
+        fprintf(stderr, "WARNING: can't read %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    if (fscanf(f, "%d", &value) != 1){
+        fprintf(stderr, "WARNING: unexpected value in %s\n", path);
+        value = -1;
+    }
+    fclose(f);
+    return value;
+}
+
+static void check_vm_settings(void){
+    int panic = read_vm_setting("panic_on_oom");
+
+    if (panic == 1){
+        fprintf(stderr, "WARNING: vm.panic_on_oom=1: the host panics on a global OOM, "
+                "so it won't be reported\n");
+    } else if (panic == 2){
+        fprintf(stderr, "WARNING: vm.panic_on_oom=2: the host panics on any OOM, "
+                "so none will be reported\n");
+    }
+
+    if (read_vm_setting("oom_kill_allocating_task") > 0){
+        fprintf(stderr, "INFO: vm.oom_kill_allocating_task=1: global OOMs kill the process that "
+                "asked for memory, and have no badness scores\n");
+    }
+
+    if (read_vm_setting("oom_dump_tasks") == 0){
+        fprintf(stderr, "INFO: vm.oom_dump_tasks=0: some reports may have no process list\n");
+    }
+}
+
 int main (){
 
     struct oomblame_bpf *skel;
@@ -233,6 +274,8 @@ int main (){
         goto cleanup;
     }
 
+
+    check_vm_settings();
 
     time_t next_refresh = 0;
 
