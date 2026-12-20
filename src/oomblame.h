@@ -63,6 +63,7 @@ struct oomblame_end {
     struct oomblame_event_hdr hdr;
     __u64 limit_cgroup_id;    /* 0 for a global OOM */
     __u64 victim_cgroup_id;
+    __u64 victim_rss;         /* pages */
     __u32 victim_tgid;
     __u32 outcome;
     char victim_comm[TASK_COMM_LEN];
@@ -70,5 +71,5 @@ struct oomblame_end {
     __u32 lost_reports;       /* earlier kills whose END didn't fit */
 };
 
-_Static_assert(sizeof(struct oomblame_end) == 64, "end event layout changed");
+_Static_assert(sizeof(struct oomblame_end) == 72, "end event layout changed");
 #endif /* OOMBLAME_H */

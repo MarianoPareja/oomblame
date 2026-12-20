@@ -79,6 +79,7 @@ static __u32 lost_reports;
 static bool scanned;
 static __u32 victim_tgid;
 static __u64 victim_cgroup_id;
+static __u64 victim_rss;
 static char victim_comm[TASK_COMM_LEN];
 
 
@@ -171,6 +172,7 @@ SEC("kprobe/oom_kill_process")
 int BPF_KPROBE(on_oom_kill, struct oom_control *oc)
 {
     struct task_struct *victim;
+    struct mm_struct *mm;
 
     if (bpf_get_current_pid_tgid() != oom_owner) {
         return 0;
@@ -180,6 +182,10 @@ int BPF_KPROBE(on_oom_kill, struct oom_control *oc)
     victim_tgid = BPF_CORE_READ(victim, tgid);
     victim_cgroup_id = BPF_CORE_READ(victim, cgroups, dfl_cgrp, kn, id);
     BPF_CORE_READ_STR_INTO(&victim_comm, victim, comm);
+
+    mm = find_task_mm(victim);
+    victim_rss = mm ? read_rss(mm, MM_ANONPAGES) + read_rss(mm, MM_FILEPAGES) +
+                      read_rss(mm, MM_SHMEMPAGES) : 0;
     return 0;
 }
 
@@ -210,6 +216,7 @@ int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
         end->outcome = OOMBLAME_KILLED;
         end->victim_tgid = victim_tgid;
         end->victim_cgroup_id = victim_cgroup_id;
+        end->victim_rss = victim_rss;
         __builtin_memcpy(end->victim_comm, victim_comm, sizeof(end->victim_comm));
     } else if ((long)BPF_CORE_READ(oc, chosen) == -1) {
         end->outcome = OOMBLAME_SCAN_ABORTED;

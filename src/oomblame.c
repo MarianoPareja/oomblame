@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <linux/types.h>
 
 // It's possible that this needs to handle more than 1 OOM event at a time
@@ -100,9 +101,9 @@ static void print_cgroup(const struct container_cache *cache, uint64_t cgroup_id
 }
 
 static void print_kill(struct event_ctx *e_ctx, const struct oomblame_end *end){
-    fprintf(stderr, "OOM %" PRIu64 ": killed %.*s (pid %" PRIu32 ") in ",
+    fprintf(stderr, "OOM %" PRIu64 ": killed %.*s (pid %" PRIu32 ", %" PRIu64 " KiB RSS) in ",
             (uint64_t)end->hdr.oom_id, (int)sizeof(end->victim_comm), end->victim_comm,
-            end->victim_tgid);
+            end->victim_tgid, (uint64_t)end->victim_rss * (uint64_t)sysconf(_SC_PAGESIZE) / 1024);
     print_cgroup(e_ctx->cache, end->victim_cgroup_id);
     if (end->limit_cgroup_id){
         fprintf(stderr, ", memory limit of ");
