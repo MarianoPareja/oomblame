@@ -274,7 +274,9 @@ int report_json(struct oom_blame_task_info *tasks, size_t n,
 				m.rss, pct(m.rss, r.total_kib), m.anon, m.file, m.shmem, m.swap,
 				m.pgtables, t->oom_score_adj, (uint64_t)t->boot_ns,
 				t->killed ? "true" : "false");
-			if (task_eligible(t)) {
+			if (!t->scored) {
+				fputs(",\"eligible\":null,\"badness\":null}", out);
+			} else if (task_eligible(t)) {
 				fprintf(out, ",\"eligible\":true,\"badness\":%" PRId64 "}",
 					(int64_t)t->badness);
 			} else {
