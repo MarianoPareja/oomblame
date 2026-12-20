@@ -17,14 +17,25 @@ struct {
 #define RB_RECORD_SIZE(sz) ((((sz) + 8) + 7) & ~7UL)
 
 
-/*
- * Kernel 6.2+: rss_stat is an array of percpu_counter; .count is the
- * approximate global value and may be briefly negative (same as
- * percpu_counter_read_positive() in the kernel).
- */
+/* rss_stat before 6.2 */
+struct mm_rss_stat___old {
+    atomic_long_t count[4];
+} __attribute__((preserve_access_index));
+
+struct mm_struct___old {
+    struct mm_rss_stat___old rss_stat;
+} __attribute__((preserve_access_index));
+
 static __always_inline __u64 read_rss(struct mm_struct *mm, int member)
 {
-    s64 v = BPF_CORE_READ(mm, rss_stat[member].count);
+    struct mm_struct___old *old = (void *)mm;
+    s64 v;
+
+    if (bpf_core_field_exists(old->rss_stat.count)) {
+        v = BPF_CORE_READ(old, rss_stat.count[member].counter);
+    } else {
+        v = BPF_CORE_READ(mm, rss_stat[member].count);
+    }
 
     return v < 0 ? 0 : (__u64)v;
 }
