@@ -200,7 +200,9 @@ int report_tree(struct oom_blame_task_info *tasks, size_t n,
 			struct task_mem_kib m;
 			char badness[24] = "ineligible";
 
-			if (task_eligible(t)) {
+			if (!t->scored) {
+				snprintf(badness, sizeof(badness), "n/a");
+			} else if (task_eligible(t)) {
 				snprintf(badness, sizeof(badness), "%" PRId64, (int64_t)t->badness);
 			}
 			task_mem_kib(t, r.page_kib, &m);

@@ -75,6 +75,7 @@ static __u64 oom_seq;
 /* pid_tgid of the thread inside out_of_memory(), 0 when none is. */
 static __u64 oom_owner;
 static __u32 dropped;
+static bool scanned;
 static __u32 victim_tgid;
 static __u64 victim_cgroup_id;
 static char victim_comm[TASK_COMM_LEN];
@@ -86,19 +87,14 @@ int BPF_PROG(on_oom_enter, struct oom_control *oc){
     oom_owner = bpf_get_current_pid_tgid();
     victim_tgid = 0;
     dropped = 0;
+    scanned = false;
     return 0;
 }
 
-SEC("fexit/oom_badness")
-int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, long badness)
+static __always_inline int send_task(struct task_struct *p, bool scored, long badness)
 {
     struct oom_blame_task_info *e;
     struct mm_struct *mm;
-
-    /* Also called when /proc/<pid>/oom_score is read: only record calls from the OOM itself. */
-    if (bpf_get_current_pid_tgid() != oom_owner) {
-        return 0;
-    }
 
     /* kernel threads and fully exited tasks have no mm: nothing to report */
     mm = find_task_mm(p);
@@ -126,6 +122,7 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, lo
     e->hdr.oom_id     = oom_seq;
     e->hdr.type       = OOMBLAME_EV_TASK;
     e->boot_ns        = bpf_ktime_get_boot_ns();
+    e->scored         = scored;
     e->badness        = badness;
 
     e->pid            = BPF_CORE_READ(p, pid);
@@ -145,6 +142,27 @@ int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, lo
 
     bpf_ringbuf_submit(e, 0);
     return 0;
+}
+
+SEC("fexit/oom_badness")
+int BPF_PROG(on_oom_badness, struct task_struct *p, unsigned long totalpages, long badness)
+{
+    /* Also called when /proc/<pid>/oom_score is read: only record calls from the OOM itself. */
+    if (bpf_get_current_pid_tgid() != oom_owner) {
+        return 0;
+    }
+    scanned = true;
+    return send_task(p, true, badness);
+}
+
+/* The kernel's own task dump: the only list when no scores were seen. */
+SEC("kprobe/dump_task")
+int BPF_KPROBE(on_dump_task, struct task_struct *p)
+{
+    if (scanned || bpf_get_current_pid_tgid() != oom_owner) {
+        return 0;
+    }
+    return send_task(p, false, 0);
 }
 
 /* oc->chosen may already be freed by the time out_of_memory() returns. */

@@ -47,7 +47,8 @@ struct oom_blame_task_info {
     __u32 uid;                /* task->real_cred->uid.val */
     char comm[TASK_COMM_LEN]; /* task->comm */
     __s16 oom_score_adj;      /* task->signal->oom_score_adj, -1000..1000 */
-    __u8 pad[6];              /* explicit tail padding to 8-byte alignment */
+    __u8 scored;              /* 0 if the kernel didn't compute a badness */
+    __u8 pad[5];              /* explicit tail padding to 8-byte alignment */
 };
 
 _Static_assert(sizeof(struct oom_blame_task_info) == 128, "event layout changed");
