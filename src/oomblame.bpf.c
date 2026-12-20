@@ -83,7 +83,7 @@ static char victim_comm[TASK_COMM_LEN];
 
 SEC("fentry/out_of_memory")
 int BPF_PROG(on_oom_enter, struct oom_control *oc){
-    __sync_fetch_and_add(&oom_seq, 1);
+    oom_seq++;
     oom_owner = bpf_get_current_pid_tgid();
     victim_tgid = 0;
     dropped = 0;
