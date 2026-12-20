@@ -11,7 +11,8 @@
 #endif
 
 
-enum oomblame_event_type : __u8 { OOMBLAME_EV_BEGIN = 1, OOMBLAME_EV_TASK, OOMBLAME_EV_END };
+enum oomblame_event_type : __u8 { OOMBLAME_EV_BEGIN = 1, OOMBLAME_EV_TASK, OOMBLAME_EV_END,
+                                 OOMBLAME_EV_GROUP_KILL };
 
 /* Starts every ring buffer record, so user space can dispatch on type. */
 struct oomblame_event_hdr {
@@ -40,14 +41,53 @@ struct oom_blame_task_info {
     __u64 swap_ents;          /* mm->rss_stat[MM_SWAPENTS] (pages) */
     __u64 pgtables_bytes;     /* mm->pgtables_bytes.counter (BYTES, not pages) */
     __u64 boot_ns;            /* bpf_ktime_get_boot_ns(): ns since boot, incl. suspend */
+    __s64 badness;            /* INT64_MIN if ineligible */
     __u32 pid;                /* task->pid (thread ID) */
     __u32 tgid;               /* task->tgid (what userland calls the PID) */
     __u32 ppid;               /* task->real_parent->tgid (0 if unreadable) */
     __u32 uid;                /* task->real_cred->uid.val */
     char comm[TASK_COMM_LEN]; /* task->comm */
     __s16 oom_score_adj;      /* task->signal->oom_score_adj, -1000..1000 */
-    __u8 pad[6];              /* explicit tail padding to 8-byte alignment */
+    __u8 scored;              /* 0 if the kernel didn't compute a badness */
+    __u8 killed;              /* enum oomblame_killed, set by user space */
+    __u8 pad[4];              /* explicit tail padding to 8-byte alignment */
 };
 
-_Static_assert(sizeof(struct oom_blame_task_info) == 120, "event layout changed");
+_Static_assert(sizeof(struct oom_blame_task_info) == 128, "event layout changed");
+
+enum oomblame_killed {
+    OOMBLAME_NOT_KILLED = 0,
+    OOMBLAME_KILLED_VICTIM,
+    OOMBLAME_KILLED_GROUP,    /* memory.oom.group */
+};
+
+struct oomblame_group_kill {
+    struct oomblame_event_hdr hdr;
+    __u32 tgid;
+    __u32 pad;
+};
+
+_Static_assert(sizeof(struct oomblame_group_kill) == 24, "group kill event layout changed");
+
+enum oomblame_outcome {
+    OOMBLAME_NO_KILL = 0,
+    OOMBLAME_KILLED,
+    OOMBLAME_SCAN_ABORTED,    /* an earlier victim is still exiting */
+};
+
+struct oomblame_end {
+    struct oomblame_event_hdr hdr;
+    __u64 limit_cgroup_id;    /* 0 for a global OOM */
+    __u64 victim_cgroup_id;
+    __u64 victim_rss;         /* pages */
+    __u32 victim_tgid;
+    __u32 outcome;
+    char victim_comm[TASK_COMM_LEN];
+    __u32 dropped;
+    __u32 lost_reports;       /* earlier kills whose END didn't fit */
+    __u32 group_killed;       /* not counting the victim */
+    __u32 pad;
+};
+
+_Static_assert(sizeof(struct oomblame_end) == 80, "end event layout changed");
 #endif /* OOMBLAME_H */
