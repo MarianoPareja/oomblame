@@ -76,6 +76,7 @@ static __u64 oom_seq;
 static __u64 oom_owner;
 static __u32 dropped;
 static __u32 lost_reports;
+static __u32 group_killed;
 static bool scanned;
 static __u32 victim_tgid;
 static __u64 victim_cgroup_id;
@@ -89,8 +90,18 @@ int BPF_PROG(on_oom_enter, struct oom_control *oc){
     oom_owner = bpf_get_current_pid_tgid();
     victim_tgid = 0;
     dropped = 0;
+    group_killed = 0;
     scanned = false;
     return 0;
+}
+
+/* Keep room for END: a truncated report beats a lost one. */
+static __always_inline bool has_room(__u64 size)
+{
+    __u64 used = bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA);
+    __u64 cap  = bpf_ringbuf_query(&events, BPF_RB_RING_SIZE);
+
+    return cap - used > RB_RECORD_SIZE(size) + RB_RECORD_SIZE(sizeof(struct oomblame_end));
 }
 
 static __always_inline int send_task(struct task_struct *p, bool scored, long badness)
@@ -104,10 +115,7 @@ static __always_inline int send_task(struct task_struct *p, bool scored, long ba
         return 0;
     }
 
-    /* Keep room for END: a truncated report beats a lost one. */
-    __u64 used = bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA);
-    __u64 cap  = bpf_ringbuf_query(&events, BPF_RB_RING_SIZE);
-    if (cap - used <= RB_RECORD_SIZE(sizeof(*e)) + RB_RECORD_SIZE(sizeof(struct oomblame_end))) {
+    if (!has_room(sizeof(*e))) {
         dropped++;
         return 0;
     }
@@ -189,6 +197,35 @@ int BPF_KPROBE(on_oom_kill, struct oom_control *oc)
     return 0;
 }
 
+/* Called for every process in the cgroup when memory.oom.group is set. */
+SEC("kprobe/oom_kill_memcg_member")
+int BPF_KPROBE(on_group_kill, struct task_struct *p)
+{
+    struct oomblame_group_kill *e;
+    __u32 tgid = BPF_CORE_READ(p, tgid);
+
+    if (bpf_get_current_pid_tgid() != oom_owner || tgid == victim_tgid || tgid == 1 ||
+        BPF_CORE_READ(p, signal, oom_score_adj) == -1000 || !find_task_mm(p)) {
+        return 0;
+    }
+    group_killed++;
+
+    if (!has_room(sizeof(*e))) {
+        return 0;
+    }
+    e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        return 0;
+    }
+    e->hdr.oom_id = oom_seq;
+    e->hdr.type = OOMBLAME_EV_GROUP_KILL;
+    e->hdr.pad = 0;
+    e->tgid = tgid;
+    e->pad = 0;
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
 SEC("fexit/out_of_memory")
 int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
 
@@ -217,6 +254,7 @@ int BPF_PROG(on_oom_exit, struct oom_control *oc, bool ret){
         end->victim_tgid = victim_tgid;
         end->victim_cgroup_id = victim_cgroup_id;
         end->victim_rss = victim_rss;
+        end->group_killed = group_killed;
         __builtin_memcpy(end->victim_comm, victim_comm, sizeof(end->victim_comm));
     } else if ((long)BPF_CORE_READ(oc, chosen) == -1) {
         end->outcome = OOMBLAME_SCAN_ABORTED;

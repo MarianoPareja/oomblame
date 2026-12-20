@@ -90,6 +90,28 @@ static int store_task(struct event_ctx *e_ctx, void *data, size_t size){
     return 0;
 }
 
+static void mark_killed(struct event_ctx *e_ctx, uint64_t oom_id, uint32_t tgid, uint8_t killed){
+    for (size_t i = e_ctx->report_index; i > 0; i--){
+        struct oom_blame_task_info *t = &oom_tasks[i - 1];
+
+        if (t->hdr.oom_id == oom_id && t->tgid == tgid){
+            t->killed = killed;
+            return;
+        }
+    }
+}
+
+static int store_group_kill(struct event_ctx *e_ctx, const struct oomblame_group_kill *kill,
+                            size_t size){
+    if (size != sizeof(*kill)){
+        fprintf(stderr, "Corrupted group kill event, expected %zu bytes and got %zu\n",
+                sizeof(*kill), size);
+        return 0;
+    }
+    mark_killed(e_ctx, kill->hdr.oom_id, kill->tgid, OOMBLAME_KILLED_GROUP);
+    return 0;
+}
+
 static void print_cgroup(const struct container_cache *cache, uint64_t cgroup_id){
     const char *id = match_cgroup_to_container(cache, cgroup_id);
 
@@ -160,7 +182,12 @@ static int print_information(struct event_ctx *e_ctx,
             cache_add_new(e_ctx->cache);
         }
 
+        mark_killed(e_ctx, event_hdr->oom_id, end_ev->victim_tgid, OOMBLAME_KILLED_VICTIM);
         print_kill(e_ctx, end_ev);
+        if (end_ev->group_killed){
+            fprintf(stderr, "OOM %" PRIu64 ": %" PRIu32 " more processes killed: memory.oom.group=1 "
+                    "kills the whole cgroup\n", (uint64_t)event_hdr->oom_id, end_ev->group_killed);
+        }
         if (dropped){
             fprintf(stderr, "OOM %" PRIu64 ": INCOMPLETE, %" PRIu64 " processes missing from this report\n",
                     (uint64_t)event_hdr->oom_id, dropped);
@@ -196,6 +223,8 @@ static int handle_event(void *ctx, void *data, size_t size){
     switch (hdr->type){
     case OOMBLAME_EV_TASK:
         return store_task(e_ctx, data, size);
+    case OOMBLAME_EV_GROUP_KILL:
+        return store_group_kill(e_ctx, data, size);
     case OOMBLAME_EV_END:
         return print_information(e_ctx, data, size);
     default:

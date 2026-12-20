@@ -19,7 +19,7 @@
 /* Literal format strings so -Wformat still checks every argument. */
 #define TREE_HDR_FMT "   %-8s %-16s %10s %5s %10s %10s %10s %10s %8s %5s %10s %s\n"
 #define TREE_ROW_FMT "%s %-8" PRIu32 " %-16.*s %10" PRIu64 " %5.1f %10" PRIu64 \
-	" %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %8" PRIu64 " %5d %10s %" PRIu32 "\n"
+	" %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %8" PRIu64 " %5d %10s %" PRIu32 "%s\n"
 
 struct cgroup_group {
 	uint64_t cgroup_id;
@@ -61,6 +61,18 @@ static void task_mem_kib(const struct oom_blame_task_info *t, uint64_t page_kib,
 static bool task_eligible(const struct oom_blame_task_info *t)
 {
 	return t->badness != INT64_MIN;
+}
+
+static const char *killed_label(const struct oom_blame_task_info *t)
+{
+	switch (t->killed) {
+	case OOMBLAME_KILLED_VICTIM:
+		return "  killed";
+	case OOMBLAME_KILLED_GROUP:
+		return "  killed (oom.group)";
+	default:
+		return "";
+	}
 }
 
 static double pct(uint64_t part, uint64_t total)
@@ -209,7 +221,8 @@ int report_tree(struct oom_blame_task_info *tasks, size_t n,
 			fprintf(out, TREE_ROW_FMT, i + 1 == grp->count ? "└─" : "├─",
 				t->tgid, (int)sizeof(t->comm), t->comm,
 				m.rss, pct(m.rss, r.total_kib), m.anon, m.file, m.shmem,
-				m.swap, m.pgtables, t->oom_score_adj, badness, t->uid);
+				m.swap, m.pgtables, t->oom_score_adj, badness, t->uid,
+				killed_label(t));
 		}
 	}
 
@@ -256,9 +269,11 @@ int report_json(struct oom_blame_task_info *tasks, size_t n,
 			json_put_str(out, t->comm, sizeof(t->comm));
 			fprintf(out, ",\"rss_kib\":%" PRIu64 ",\"pct\":%.1f,\"anon_kib\":%" PRIu64
 				",\"file_kib\":%" PRIu64 ",\"shmem_kib\":%" PRIu64 ",\"swap_kib\":%" PRIu64
-				",\"pgtables_kib\":%" PRIu64 ",\"oom_score_adj\":%d,\"boot_ns\":%" PRIu64,
+				",\"pgtables_kib\":%" PRIu64 ",\"oom_score_adj\":%d,\"boot_ns\":%" PRIu64
+				",\"killed\":%s",
 				m.rss, pct(m.rss, r.total_kib), m.anon, m.file, m.shmem, m.swap,
-				m.pgtables, t->oom_score_adj, (uint64_t)t->boot_ns);
+				m.pgtables, t->oom_score_adj, (uint64_t)t->boot_ns,
+				t->killed ? "true" : "false");
 			if (task_eligible(t)) {
 				fprintf(out, ",\"eligible\":true,\"badness\":%" PRId64 "}",
 					(int64_t)t->badness);
